@@ -222,18 +222,25 @@ def run_world(name):
         Ws = decode_substrate(pop[i_best:i_best + 1], shapes_c, coords)
         Ws1 = [w[0] for w in Ws]
         mid = len(Ws1) // 2
-        # per-node embedding: run each node's 3D position through the encoder half
-        h = X
+        # latent = encoder applied to the flattened cloud (the compressed representation)
+        h = X.reshape(-1)
         for W in Ws1[:mid]:
             h = jnp.tanh(h @ W)
-        latent = np.asarray(h)  # (N, k)
+        latent = np.asarray(h)  # (k,)
+        # reconstruction = full autoencoder output, reshaped back to (N,3)
+        x = h
+        for i, W in enumerate(Ws1[mid:]):
+            x = x @ W
+            if i < len(Ws1) - mid - 1:
+                x = jnp.tanh(x)
+        recon = np.asarray(x.reshape(N, 3))
         r = D / k
         rec = {"world": name, "arch": arch, "mode": "hyperneat-cppn",
                "compression_ratio": r, "err1": float(err1[i_best]), "errC": float(errC[i_best]),
                "pareto": [[float(r), float(a), float(b)] for a, b in zip(err1, errC)],
                "secs": round(time.time() - t0, 1), "genome_dim": gdim}
         json.dump(rec, open(os.path.join(RESULTS, f"pareto_{name}_{k}_{h}_cppn.json"), "w"))
-        json.dump({"ids": ids, "latent": latent.tolist()},
+        json.dump({"ids": ids, "latent": latent.tolist(), "recon": recon.tolist(), "k": k},
                   open(os.path.join(RESULTS, f"embedding_{name}_{k}_{h}_cppn.json"), "w"))
         # ---- direct mode ----
         key2 = random.PRNGKey(SEED + N + k * 13 + h * 3)
