@@ -1,0 +1,50 @@
+name: neat3d (JAX + HyperNEAT compression sweep)
+
+on:
+  workflow_dispatch:
+
+permissions: contents: read
+
+jobs:
+  pipeline:
+    # ephemeral self-hosted macOS runner lane (proven in #hz06zq); hosted runners are
+    # account-blocked, so runs-on is the self-hosted label set.
+    runs-on: [self-hosted, macOS, neat3d]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up uv + python 3.13
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          export PATH="$HOME/.local/bin:$PATH"
+          uv python install 3.13
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python jax numpy
+      - name: Build world graphs + 3D layouts
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          .venv/bin/python py/build_world.py
+          .venv/bin/python py/layout3d.py
+      - name: Run HyperNEAT / direct-GA compression sweep (JAX, CPU)
+        env:
+          JAX_PLATFORMS: cpu
+        run: .venv/bin/python py/compress_neat.py
+      - name: Build + vet Go server
+        run: |
+          export PATH="/tmp/opencode/elf-runner-work/_go/go/bin:$PATH"
+          cd go && go vet ./... && go build -o /tmp/neat3d-server ./cmd/server && echo "go build OK"
+      - name: Smoke-test server endpoints
+        run: |
+          /tmp/neat3d-server & sleep 1
+          curl -sf http://localhost:8080/api/health
+          curl -sf http://localhost:8080/api/worlds
+          curl -sf "http://localhost:8080/api/world?name=queues" | head -c 120
+          curl -sf http://localhost:8080/api/results | head -c 200
+          kill %1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neat3d-results
+          path: |
+            results/
+            data/world_*.json
+            data/layout_*.json

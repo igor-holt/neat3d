@@ -1,0 +1,21 @@
+# neat3d web quadlet — Go server + Three.js 3D viewer on :8080.
+# Build image first:  podman build -t localhost/neat3d-web:latest -f Containerfile.web ./go
+#   systemctl --user daemon-reload && systemctl --user start neat3d-web.service
+[Unit]
+Description=neat3d 3D viewer (Go server)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/neat3d-web:latest
+ContainerName=neat3d-web
+PublishPort=8080:8080
+Volume=/Users/igor/neat3d:/work:Z
+Environment=NEAT3D_ROOT=/work
+Environment=NEAT3D_ADDR=:8080
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

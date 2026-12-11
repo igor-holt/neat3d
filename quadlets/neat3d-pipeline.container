@@ -1,0 +1,22 @@
+# neat3d pipeline quadlet — runs the JAX + HyperNEAT compression sweep.
+# Install: copy to ~/.config/containers/systemd/ (rootless) then
+#   systemctl --user daemon-reload && systemctl --user start neat3d-pipeline.service
+# Build image first:  podman build -t localhost/neat3d-pipeline:latest -f Containerfile.pipeline .
+[Unit]
+Description=neat3d JAX/HyperNEAT compression pipeline
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=localhost/neat3d-pipeline:latest
+ContainerName=neat3d-pipeline
+Volume=/Users/igor/neat3d:/work:Z
+Exec=/work/.venv/bin/python /work/py/compress_neat.py
+Environment=JAX_PLATFORMS=cpu
+
+[Service]
+Restart=no
+TimeoutStartSec=1800
+
+[Install]
+WantedBy=default.target

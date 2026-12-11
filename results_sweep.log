@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "/Users/igor/neat3d/py/compress_neat.py", line 286, in <module>
+    main()
+    ~~~~^^
+  File "/Users/igor/neat3d/py/compress_neat.py", line 275, in main
+    all_sum[w] = run_world(w)
+                 ~~~~~~~~~^^^
+  File "/Users/igor/neat3d/py/compress_neat.py", line 228, in run_world
+    latent = np.asarray(latent.reshape(N, k))
+                        ~~~~~~~~~~~~~~^^^^^^
+  File "/Users/igor/neat3d/.venv/lib/python3.13/site-packages/jax/_src/numpy/array_methods.py", line 305, in _reshape
+    newshape = _compute_newshape(self, args[0] if len(args) == 1 else args)
+  File "/Users/igor/neat3d/.venv/lib/python3.13/site-packages/jax/_src/numpy/array_methods.py", line 466, in _compute_newshape
+    raise TypeError(f"cannot reshape array of shape {arr.shape} (size {arr.size}) "
+                    f"into shape {orig_newshape} (size {math.prod(newshape)})")
+TypeError: cannot reshape array of shape (2,) (size 2) into shape (107, 2) (size 214)

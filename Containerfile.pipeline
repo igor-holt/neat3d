@@ -1,0 +1,10 @@
+# syntax=docker/dockerfile:1
+FROM python:3.13-slim
+RUN pip install --no-cache-dir uv
+WORKDIR /work
+COPY py/ py/
+COPY data/ data/
+COPY results/ results/
+RUN uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python jax numpy
+ENV JAX_PLATFORMS=cpu
+CMD [".venv/bin/python", "py/compress_neat.py"]

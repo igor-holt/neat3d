@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>neat3d — JAX-compressed 3D queue graphs (HyperNEAT CPPN)</title>
+<style>
+  body { margin:0; background:#0b0e14; color:#dfe6f0; font:13px/1.4 system-ui, sans-serif; }
+  #hud { position:fixed; top:10px; left:10px; background:rgba(10,14,22,.85); padding:10px 12px; border:1px solid #263043; border-radius:8px; max-width:340px; z-index:10; }
+  #hud h1 { font-size:14px; margin:0 0 6px; }
+  #hud select, #hud button { background:#141b29; color:#dfe6f0; border:1px solid #33405a; border-radius:5px; padding:3px 6px; margin:2px 2px 2px 0; }
+  #info { position:fixed; bottom:10px; left:10px; background:rgba(10,14,22,.85); padding:8px 10px; border:1px solid #263043; border-radius:8px; max-width:520px; z-index:10; white-space:pre-wrap; }
+  #pareto { position:fixed; top:10px; right:10px; background:rgba(10,14,22,.85); border:1px solid #263043; border-radius:8px; z-index:10; }
+  #scene { position:fixed; inset:0; }
+</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="scene"></div>
+<div id="hud">
+  <h1>neat3d — 3D queue compression (JAX + HyperNEAT)</h1>
+  <div>world: <select id="worldSel"></select></div>
+  <div>view: <select id="viewSel">
+    <option value="orig">original layout</option>
+    <option value="recon">NEAT-reconstructed</option>
+  </select></div>
+  <div>arch (latent,hidden,mode): <select id="archSel"></select></div>
+  <div><button id="rotBtn">pause rotation</button></div>
+  <div id="stats"></div>
+</div>
+<canvas id="pareto" width="330" height="220"></canvas>
+<div id="info">loading…</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0e14);
+const camera = new THREE.PerspectiveCamera(55, innerWidth/innerHeight, 0.01, 100);
+camera.position.set(2.2, 1.6, 2.6);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+document.getElementById('scene').appendChild(renderer.domElement);
+const controls = new OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+const dl = new THREE.DirectionalLight(0xffffff, 1.2); dl.position.set(3,5,4); scene.add(dl);
+
+let group = null, rotating = true, world = null, layout = null, curEmbedding = null;
+const KIND_COLORS = {crosswalk:0x4fc3f7, task:0xffb74d, agent:0x81c784, market:0xe57373, macro:0xf06292, spread:0xff8a65, component:0xba68c8};
+
+async function jget(u){ const r = await fetch(u); return r.json(); }
+
+async function loadWorlds(){
+  const names = await jget('/api/worlds');
+  const sel = document.getElementById('worldSel');
+  sel.innerHTML = names.map(n=>`<option>${n}</option>`).join('');
+  sel.onchange = () => loadWorld(sel.value);
+  await loadWorld(names[0]);
+  const res = await jget('/api/results');
+  const archSel = document.getElementById('archSel');
+  const files = res.pareto || [];
+  archSel.innerHTML = files.map(f=>`<option>${f.replace('pareto_','').replace('.json','')}</option>`).join('');
+  archSel.onchange = () => loadEmbedding();
+}
+
+async function loadWorld(name){
+  const d = await jget('/api/world?name='+name);
+  world = d.world; layout = d.layout;
+  buildScene(false);
+  document.getElementById('info').textContent =
+    `${world.name}: ${world.nodes.length} nodes, ${world.edges.length} edges\n` +
+    (world.note||'') + `\n3D layout by JAX force-directed (layout3d.py)`;
+  loadEmbedding();
+}
+
+function buildScene(recon){
+  if (group) { scene.remove(group); group.traverse(o=>{o.geometry&&o.geometry.dispose();}); }
+  group = new THREE.Group();
+  const pos = layout.positions;
+  let pts = world.nodes.map(n=>{
+    const p = pos[n.id];
+    return recon && curEmbedding ? null : p;
+  });
+  const positions = world.nodes.map((n,i)=>{
+    const e = curEmbedding && recon ? curEmbedding.latent[i] : pos[n.id];
+    return new THREE.Vector3(e[0]*3, (e[1]||0)*3, (e[2]||0)*3);
+  });
+  const geo = new THREE.BufferGeometry();
+  const arr = new Float32Array(positions.map(p=>[p.x,p.y,p.z]).flat());
+  geo.setAttribute('position', new THREE.BufferAttribute(arr,3));
+  const cloud = new THREE.Points(geo, new THREE.PointsMaterial({size:0.06, vertexColors:true}));
+  const colors = new Float32Array(world.nodes.map(n=>{
+    const c = new THREE.Color(KIND_COLORS[n.kind]||0xffffff); return [c.r,c.g,c.b];
+  }).flat());
+  geo.setAttribute('color', new THREE.BufferAttribute(colors,3));
+  group.add(cloud);
+  const linePos = [];
+  const idx = {}; world.nodes.forEach((n,i)=>idx[n.id]=i);
+  for (const [a,b] of world.edges) {
+    if (idx[a]==null||idx[b]==null) continue;
+    linePos.push(positions[idx[a]].x,positions[idx[a]].y,positions[idx[a]].z, positions[idx[b]].x,positions[idx[b]].y,positions[idx[b]].z);
+  }
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(linePos),3));
+  group.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({color:0x2c3a55, transparent:true, opacity:0.6})));
+  scene.add(group);
+}
+
+async function loadEmbedding(){
+  const f = document.getElementById('archSel').value;
+  if (!f) return;
+  try {
+    curEmbedding = await jget('/api/embedding?file=embedding_'+f+'.json');
+    const p = await jget('/api/pareto?file=pareto_'+f+'.json');
+    drawPareto(p);
+    buildScene(document.getElementById('viewSel').value==='recon');
+    document.getElementById('stats').textContent =
+      `ratio ${p.compression_ratio.toFixed(0)}x  err1 ${p.err1.toExponential(2)}  errAfter${CYCLES=p.pareto.length?p.pareto.length:5}cyc ${p.errC.toExponential(2)}  mode ${p.mode}`;
+  } catch(e) { /* embedding may not exist for this combo */ }
+}
+
+function drawPareto(p){
+  const cv = document.getElementById('pareto'), ctx = cv.getContext('2d');
+  ctx.clearRect(0,0,cv.width,cv.height);
+  ctx.fillStyle='#0b0e14'; ctx.fillRect(0,0,cv.width,cv.height);
+  ctx.fillStyle='#dfe6f0'; ctx.font='11px system-ui';
+  ctx.fillText(`pareto: ${p.world} k=${p.arch.latent} h=${p.arch.hidden} ${p.mode}  ratio=${p.compression_ratio.toFixed(0)}x`, 8, 14);
+  const pts = p.pareto.map(q=>q.slice(1)); // [err1, errC]
+  const maxE = Math.max(...pts.map(q=>Math.max(q[0],q[1])), 1e-12);
+  pts.forEach(([a,b])=>{
+    ctx.fillStyle = '#ffb74d';
+    ctx.fillRect(30 + (a/maxE)*(cv.width-50), cv.height-24 - (b/maxE)*(cv.height-40), 3, 3);
+  });
+  ctx.fillStyle='#81c784';
+  ctx.fillRect(30 + (p.err1/maxE)*(cv.width-50), cv.height-24 - (p.errC/maxE)*(cv.height-40), 5, 5);
+  ctx.fillStyle='#dfe6f0';
+  ctx.fillText('x=err1  y=errC (log-ish scale, max='+maxE.toExponential(1)+')', 8, cv.height-8);
+}
+
+document.getElementById('viewSel').onchange = () => buildScene(document.getElementById('viewSel').value==='recon');
+document.getElementById('rotBtn').onclick = (e) => { rotating = !rotating; e.target.textContent = rotating ? 'pause rotation' : 'resume rotation'; };
+addEventListener('resize', ()=>{ camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth,innerHeight); });
+(function anim(){ requestAnimationFrame(anim); if (rotating && group) group.rotation.y += 0.003; controls.update(); renderer.render(scene, camera); })();
+loadWorlds();
+</script>
+</body>
+</html>
