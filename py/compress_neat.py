@@ -142,7 +142,7 @@ def pop_fitness(weights_pop, X, cycles=CYCLES):
             h = jnp.einsum('pd,pdb->pb', h, W)
             if i < len(weights_pop) - mid - 1:
                 h = jnp.tanh(h)
-        x = h
+        x = jnp.clip(h, -1.5, 1.5)  # project back onto the data domain each cycle
         curves.append(jnp.mean((x - x0) ** 2, axis=1))
     return jnp.stack(curves[:1], axis=1)[:, 0], jnp.stack(curves, axis=1)[:, -1], jnp.stack(curves, axis=1)
 

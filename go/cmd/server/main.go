@@ -132,7 +132,7 @@ func main() {
 	mux.HandleFunc("/api/pareto", handlePareto)
 	mux.HandleFunc("/api/embedding", handleEmbedding)
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, `{"ok":true,"root":root}`)
+		fmt.Fprintf(w, `{"ok":true,"root":%q}`, root)
 	})
 	mux.Handle("/", http.FileServer(http.Dir(webDir())))
 	log.Printf("neat3d server on %s (root=%s)", addr, root)
