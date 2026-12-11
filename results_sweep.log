@@ -1,17 +1,7 @@
-Traceback (most recent call last):
-  File "/Users/igor/neat3d/py/compress_neat.py", line 294, in <module>
-    main()
-    ~~~~^^
-  File "/Users/igor/neat3d/py/compress_neat.py", line 283, in main
-    all_sum[w] = run_world(w)
-                 ~~~~~~~~~^^^
-  File "/Users/igor/neat3d/py/compress_neat.py", line 246, in run_world
-    key2 = random.PRNGKey(SEED + N + k * 13 + h * 3)
-  File "/Users/igor/neat3d/.venv/lib/python3.13/site-packages/jax/_src/random.py", line 246, in PRNGKey
-    return _return_prng_keys(True, _key('PRNGKey', seed, impl))
-                                   ~~~~^^^^^^^^^^^^^^^^^^^^^^^
-  File "/Users/igor/neat3d/.venv/lib/python3.13/site-packages/jax/_src/random.py", line 195, in _key
-    raise TypeError(
-        f"{ctor_name} accepts a scalar seed, but was given an array of "
-        f"shape {np.shape(seed)} != (). Use jax.vmap for batching")
-TypeError: PRNGKey accepts a scalar seed, but was given an array of shape (2,) != (). Use jax.vmap for batching
+queues k=2 h=32: cppn errC=nan direct errC=nan -> direct
+queues k=2 h=64: cppn errC=nan direct errC=nan -> direct
+queues k=3 h=32: cppn errC=nan direct errC=nan -> direct
+queues k=3 h=64: cppn errC=nan direct errC=nan -> direct
+queues k=4 h=32: cppn errC=nan direct errC=nan -> direct
+queues k=4 h=64: cppn errC=nan direct errC=nan -> direct
+queues k=6 h=32: cppn errC=nan direct errC=nan -> direct

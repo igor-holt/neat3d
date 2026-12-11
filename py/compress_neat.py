@@ -31,7 +31,7 @@ os.makedirs(RESULTS, exist_ok=True)
 WORLDS = ["queues", "seismic", "market"]
 ARCHS = [{"latent": k, "hidden": h} for k in (2, 3, 4, 6, 8, 12) for h in (32, 64)]
 POP = 48
-GENS = 40
+GENS = 50
 CYCLES = 5
 SEED = 11
 
@@ -92,6 +92,7 @@ def decode_substrate(pop_flat, shapes_cppn, coords):
     outs = []
     for q, (a, b) in coords:
         w = cppn_apply(pop_flat, shapes_cppn, q)  # (P, a*b, 1)
+        w = jnp.tanh(w) * jnp.sqrt(1.0 / a) * 2.0  # HyperNEAT clamp + fan-in scaling
         outs.append(w.reshape(pop_flat.shape[0], a, b))
     return outs
 
@@ -187,7 +188,7 @@ def evolve(genome_dim, fitness_fn, key, P=POP, G=GENS, mut_sigma=0.15, elite=4):
         mask = random.uniform(k2, (P - elite, genome_dim)) < 0.5
         child = jnp.where(mask, parents[: P - elite], partner)
         key, k3 = random.split(key)
-        child = child + random.normal(k3, child.shape) * mut_sigma * (random.uniform(k3, child.shape) < 0.3)
+        child = jnp.clip(child + random.normal(k3, child.shape) * mut_sigma * (random.uniform(k3, child.shape) < 0.3), -3.0, 3.0)
         pop = jnp.concatenate([newpop, child], axis=0)
     obj = fitness_fn(pop)
     return pop, np.stack([np.asarray(o) for o in obj], axis=1)
@@ -250,11 +251,11 @@ def run_world(name):
             Ws = []
             off = 0
             for a, b in zip(sizes[:-1], sizes[1:]):
-                Ws.append(pop_flat[:, off:off + a * b].reshape(-1, a, b)); off += a * b
+                Ws.append((jnp.tanh(pop_flat[:, off:off + a * b]) * jnp.sqrt(1.0 / a) * 2.0).reshape(-1, a, b)); off += a * b
             return pop_fitness(Ws, X)[:2]
 
         t0 = time.time()
-        popd, objd = evolve(gdim_d, fit_direct, key2, mut_sigma=0.05)
+        popd, objd = evolve(gdim_d, fit_direct, key2, mut_sigma=0.25)
         err1d, errCd = np.asarray(objd[:, 0]), np.asarray(objd[:, 1])
         j_best = int(np.argmin(errCd + 0.5 * err1d))
         recd = {"world": name, "arch": arch, "mode": "direct-ga",

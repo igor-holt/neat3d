@@ -19,18 +19,20 @@ def layout(n_nodes, edges, iters=400, seed=0):
 
     @jit
     def step(pos):
-        # repulsion (all pairs, O(n^2) fine for n<200)
+        # repulsion (all pairs, O(n^2) fine for n<200), with epsilon to avoid blow-up
         diff = pos[:, None, :] - pos[None, :, :]
-        dist2 = jnp.sum(diff * diff, axis=-1) + 1e-6
-        rep = jnp.sum((diff / dist2[..., None] ** 1.5), axis=1) * 0.02
+        dist2 = jnp.sum(diff * diff, axis=-1) + 1e-4
+        rep = jnp.sum((diff / dist2[..., None] ** 1.5), axis=1) * 0.01
         # attraction along edges, ideal length 1
         d = pos[src] - pos[dst]
-        dist = jnp.sqrt(jnp.sum(d * d, axis=-1)) + 1e-6
-        attr = jnp.zeros_like(pos).at[src].add(-d * (dist - 1.0)[:, None] * 0.05)
-        attr = attr.at[dst].add(d * (dist - 1.0)[:, None] * 0.05)
+        dist = jnp.sqrt(jnp.sum(d * d, axis=-1)) + 1e-4
+        attr = jnp.zeros_like(pos).at[src].add(-d * (dist - 1.0)[:, None] * 0.02)
+        attr = attr.at[dst].add(d * (dist - 1.0)[:, None] * 0.02)
         # centering
         center = -pos.mean(axis=0, keepdims=True) * 0.01
-        return pos + rep + attr + center
+        f = rep + attr + center
+        step_d = jnp.clip(f, -0.05, 0.05)  # bound per-step displacement: stability
+        return pos + step_d
 
     for _ in range(iters):
         pos = step(pos)
