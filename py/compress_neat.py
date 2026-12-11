@@ -222,10 +222,11 @@ def run_world(name):
         Ws = decode_substrate(pop[i_best:i_best + 1], shapes_c, coords)
         Ws1 = [w[0] for w in Ws]
         mid = len(Ws1) // 2
-        latent = X.reshape(-1)
+        # per-node embedding: run each node's 3D position through the encoder half
+        h = X
         for W in Ws1[:mid]:
-            latent = jnp.tanh(latent @ W)
-        latent = np.asarray(latent.reshape(N, k))
+            h = jnp.tanh(h @ W)
+        latent = np.asarray(h)  # (N, k)
         r = D / k
         rec = {"world": name, "arch": arch, "mode": "hyperneat-cppn",
                "compression_ratio": r, "err1": float(err1[i_best]), "errC": float(errC[i_best]),
