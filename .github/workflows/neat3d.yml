@@ -3,7 +3,8 @@ name: neat3d (JAX + HyperNEAT compression sweep)
 on:
   workflow_dispatch:
 
-permissions: contents: read
+permissions:
+  contents: read
 
 jobs:
   pipeline:
