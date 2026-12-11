@@ -223,12 +223,12 @@ def run_world(name):
         Ws1 = [w[0] for w in Ws]
         mid = len(Ws1) // 2
         # latent = encoder applied to the flattened cloud (the compressed representation)
-        h = X.reshape(-1)
+        act = X.reshape(-1)
         for W in Ws1[:mid]:
-            h = jnp.tanh(h @ W)
-        latent = np.asarray(h)  # (k,)
+            act = jnp.tanh(act @ W)
+        latent = np.asarray(act)  # (k,)
         # reconstruction = full autoencoder output, reshaped back to (N,3)
-        x = h
+        x = act
         for i, W in enumerate(Ws1[mid:]):
             x = x @ W
             if i < len(Ws1) - mid - 1:
