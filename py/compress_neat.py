@@ -15,7 +15,7 @@ Pipeline per world (queues / seismic / market) and per architecture (latent dim 
     on (r is constant per arch, so effectively err1 vs errC), plus elitism.
 
 Outputs: results/summary.json, results/pareto_<world>_<arch>_<mode>.json,
-results/embedding_<world>_<arch>_<mode>.json (latent coords per node, best knee individual).
+results/embedding_<world>_<arch>_<mode>.json (whole-cloud latent, weighted-sum representative).
 """
 import json, os, sys, time, itertools
 import numpy as np
@@ -98,82 +98,146 @@ def decode_substrate(pop_flat, shapes_cppn, coords):
 
 
 # ---------------- autoencoder forward ----------------
+RECON_LIMIT = 1.5
+
+
+def encode_population(weights_pop, x):
+    for W in weights_pop[:len(weights_pop) // 2]:
+        x = jnp.tanh(jnp.einsum('pd,pdb->pb', x, W))
+    return x
+
+
+def decode_population(weights_pop, latent):
+    decoder = weights_pop[len(weights_pop) // 2:]
+    for i, W in enumerate(decoder):
+        latent = jnp.einsum('pd,pdb->pb', latent, W)
+        if i < len(decoder) - 1:
+            latent = jnp.tanh(latent)
+    return jnp.clip(latent, -RECON_LIMIT, RECON_LIMIT)
+
+
+def reconstruct_population(weights_pop, X):
+    x = X.reshape(-1)[None, :].repeat(weights_pop[0].shape[0], axis=0)
+    latent = encode_population(weights_pop, x)
+    return latent, decode_population(weights_pop, latent)
+
+
 def forward(weights, x):
-    """weights: list of (a,b) matrices (single individual). x: (D,)"""
-    h = x
-    for i, W in enumerate(weights):
-        h = h @ W
-        h = jnp.where(i == len(weights) - 1, h, jnp.tanh(h))
-    return h
+    """One projected reconstruction, consistent with fitness and export."""
+    return reconstruct_population([W[None, ...] for W in weights], x)[1][0]
 
 
 def encode_decode_cycle(weights, X, cycles):
-    """X: (N,3). Returns (err1, errC) after 1 and `cycles` encode/decode rounds."""
-    mid = len(weights) // 2
-    x = X.reshape(-1)
-    orig = x
-    errs = []
-    for c in range(cycles):
-        h = x
-        for i, W in enumerate(weights[:mid]):
-            h = jnp.tanh(h @ W)
-        for i, W in enumerate(weights[mid:]):
-            h = h @ W
-            if i < len(weights) - mid - 1:
-                h = jnp.tanh(h)
-        x = h
-        errs.append(float(jnp.mean((x - orig) ** 2)))
-    return errs[0], errs[-1], errs
+    """Single-individual projected errors after 1..cycles rounds."""
+    err1, errC, curve = pop_fitness([W[None, ...] for W in weights], X, cycles)
+    return float(err1[0]), float(errC[0]), np.asarray(curve[0]).tolist()
 
 
-# vectorized over population
 def pop_fitness(weights_pop, X, cycles=CYCLES):
-    """weights_pop: list of (P,a,b). Returns err1 (P,), errC (P,), err_curve (P,cycles)."""
-    mid = len(weights_pop) // 2
+    """MSE against the original cloud after each projected reconstruction."""
+    if cycles < 1:
+        raise ValueError("cycles must be positive")
     P = weights_pop[0].shape[0]
-    x0 = X.reshape(-1)[None, :].repeat(P, axis=0)  # (P,D)
+    x0 = X.reshape(-1)[None, :].repeat(P, axis=0)
     curves = []
     x = x0
-    for c in range(cycles):
-        h = x
-        for i, W in enumerate(weights_pop[:mid]):
-            h = jnp.tanh(jnp.einsum('pd,pdb->pb', h, W))
-        for i, W in enumerate(weights_pop[mid:]):
-            h = jnp.einsum('pd,pdb->pb', h, W)
-            if i < len(weights_pop) - mid - 1:
-                h = jnp.tanh(h)
-        x = jnp.clip(h, -1.5, 1.5)  # project back onto the data domain each cycle
+    for _ in range(cycles):
+        x = decode_population(weights_pop, encode_population(weights_pop, x))
         curves.append(jnp.mean((x - x0) ** 2, axis=1))
-    return jnp.stack(curves[:1], axis=1)[:, 0], jnp.stack(curves, axis=1)[:, -1], jnp.stack(curves, axis=1)
+    curve = jnp.stack(curves, axis=1)
+    return curve[:, 0], curve[:, -1], curve
+
+
+def export_embedding(weights_pop, X, ids, idx):
+    """Use the same population-shaped computation as fitness."""
+    latent, recon = reconstruct_population(weights_pop, X)
+    return {"ids": ids, "latent": np.asarray(latent[idx]).tolist(),
+            "recon": np.asarray(recon[idx]).reshape(-1, 3).tolist(),
+            "k": int(latent.shape[1])}
 
 
 # ---------------- GA with Pareto selection ----------------
+def nondominated_fronts(objs):
+    """Return successive strict Pareto fronts for finite minimized objectives."""
+    objs = np.asarray(objs, dtype=np.float64)
+    if objs.ndim != 2 or objs.shape[1] != 2 or not np.isfinite(objs).all():
+        raise ValueError("expected finite (population, 2) objectives")
+    # dominates[i, j] iff i dominates j; incoming counts sum over i.
+    dominates = (np.all(objs[:, None] <= objs[None, :], axis=2)
+                 & np.any(objs[:, None] < objs[None, :], axis=2))
+    incoming = dominates.sum(axis=0)
+    front = np.flatnonzero(incoming == 0)
+    fronts = []
+    while front.size:
+        fronts.append(front)
+        incoming[front] = -1  # mark assigned; cannot be selected again
+        incoming -= dominates[front].sum(axis=0)
+        front = np.flatnonzero(incoming == 0)
+    return fronts
+
+
+def crowding_order(objs, front):
+    """Rank unique objective vectors by normalized crowding, then duplicates.
+
+    Equal vectors do not dominate each other. Prefer distinct vectors before
+    duplicate copies; break exact remaining ties by original population index.
+    Constant axes contribute zero; tied extrema receive identical distances.
+    """
+    points, inverse = np.unique(objs[front], axis=0, return_inverse=True)
+    distance = np.zeros(len(points))
+    for m in range(points.shape[1]):
+        values, group = np.unique(points[:, m], return_inverse=True)
+        if len(values) < 2:
+            continue
+        contribution = np.full(len(values), np.inf)
+        contribution[1:-1] = (values[2:] - values[:-2]) / (values[-1] - values[0])
+        distance += contribution[group]
+    occurrences = np.zeros(len(points), dtype=int)
+    keys = []
+    for idx, group in zip(front, inverse):
+        keys.append((occurrences[group], -distance[group], int(idx)))
+        occurrences[group] += 1
+    return np.array([idx for _, _, idx in sorted(keys)], dtype=int)
+
+
 def pareto_select(objs, P):
-    """objs: (pop, 2) minimize both. Returns indices of survivors (size P)."""
-    pop = objs.shape[0]
-    is_dom = np.zeros((pop, pop), dtype=bool)
-    for i in range(pop):
-        is_dom[i] = np.all(objs <= objs[i], axis=1) & ~np.all(objs == objs[i], axis=1)
-    dominated_count = is_dom.sum(axis=0)
-    ranks = np.argsort(dominated_count)
+    """Select by front rank, unique-vector crowding, then stable index."""
+    objs = np.asarray(objs, dtype=np.float64)
+    fronts = nondominated_fronts(objs)
+    if not 0 <= P <= len(objs):
+        raise ValueError("survivor count outside population")
     survivors = []
-    front = []
-    for idx in ranks:
-        if len(survivors) >= P:
+    for front in fronts:
+        survivors.extend(crowding_order(objs, front)[:P - len(survivors)])
+        if len(survivors) == P:
             break
-        survivors.append(idx)
-        front.append(idx)
-    # fill remaining by crowding on the last front-ish: just take lowest dominated count then random
-    if len(survivors) < P:
-        rest = [i for i in range(pop) if i not in survivors]
-        survivors += rest[: P - len(survivors)]
-    return np.array(survivors[:P])
+    return np.asarray(survivors, dtype=int)
+
+
+def pareto_result(objs, ratio):
+    """First final-population front and positive weighted-sum representative."""
+    front = nondominated_fronts(objs)[0]
+    idx = min(front, key=lambda i: (float(objs[i, 1]) + 0.5 * float(objs[i, 0]),
+                                   float(objs[i, 1]), float(objs[i, 0]), int(i)))
+    return int(idx), [[float(ratio), float(a), float(b)] for a, b in objs[front]]
+
+
+def compare_representatives(cppn, direct):
+    """Compare selected representatives by errC, then err1; expose exact ties.
+
+    Keep the legacy winner mode key usable by downstream readers. An exact
+    tie on both objectives uses cppn only as a deterministic representative.
+    """
+    a = (cppn["errC"], cppn["err1"])
+    b = (direct["errC"], direct["err1"])
+    return ("cppn" if a <= b else "direct"), a[0] == b[0], a == b
 
 
 def evolve(genome_dim, fitness_fn, key, P=POP, G=GENS, mut_sigma=0.15, elite=4):
+    if not 0 < elite <= P - elite or G < 0:
+        raise ValueError("require 0 < elite <= P - elite and G >= 0")
     key, k = random.split(key)
     pop = random.normal(k, (P, genome_dim)) * 0.5
-    best = None
     for g in range(G):
         obj = fitness_fn(pop)  # tuple of (P,) arrays to minimize
         obj_arr = np.stack([np.asarray(o) for o in obj], axis=1)  # (P, 2)
@@ -218,56 +282,48 @@ def run_world(name):
         t0 = time.time()
         pop, obj = evolve(gdim, fit_cppn, key, mut_sigma=0.12)
         err1, errC = np.asarray(obj[:, 0]), np.asarray(obj[:, 1])
-        # knee: among pareto, max r/(errC) trade -> r constant per arch; pick min errC with err1 <= 1.05*min err1
-        i_best = int(np.argmin(errC + 0.5 * err1))
-        Ws = decode_substrate(pop[i_best:i_best + 1], shapes_c, coords)
-        Ws1 = [w[0] for w in Ws]
-        mid = len(Ws1) // 2
-        # latent = encoder applied to the flattened cloud (the compressed representation)
-        act = X.reshape(-1)
-        for W in Ws1[:mid]:
-            act = jnp.tanh(act @ W)
-        latent = np.asarray(act)  # (k,)
-        # reconstruction = full autoencoder output, reshaped back to (N,3)
-        x = act
-        for i, W in enumerate(Ws1[mid:]):
-            x = x @ W
-            if i < len(Ws1) - mid - 1:
-                x = jnp.tanh(x)
-        recon = np.asarray(x.reshape(N, 3))
         r = D / k
+        i_best, front = pareto_result(obj, r)
+        Ws = decode_substrate(pop, shapes_c, coords)
+        embedding = export_embedding(Ws, X, ids, i_best)
         rec = {"world": name, "arch": arch, "mode": "hyperneat-cppn",
                "compression_ratio": r, "err1": float(err1[i_best]), "errC": float(errC[i_best]),
-               "pareto": [[float(r), float(a), float(b)] for a, b in zip(err1, errC)],
+               "pareto": front, "cycles": CYCLES,
                "secs": round(time.time() - t0, 1), "genome_dim": gdim}
         json.dump(rec, open(os.path.join(RESULTS, f"pareto_{name}_{k}_{h}_cppn.json"), "w"))
-        json.dump({"ids": ids, "latent": latent.tolist(), "recon": recon.tolist(), "k": k},
+        json.dump(embedding,
                   open(os.path.join(RESULTS, f"embedding_{name}_{k}_{h}_cppn.json"), "w"))
         # ---- direct mode ----
         key2 = random.PRNGKey(SEED + N + k * 13 + h * 3)
         gdim_d = sum(a * b for a, b in zip(sizes[:-1], sizes[1:]))
 
-        def fit_direct(pop_flat):
+        def decode_direct(pop_flat):
             Ws = []
             off = 0
             for a, b in zip(sizes[:-1], sizes[1:]):
                 Ws.append((jnp.tanh(pop_flat[:, off:off + a * b]) * jnp.sqrt(1.0 / a) * 2.0).reshape(-1, a, b)); off += a * b
-            return pop_fitness(Ws, X)[:2]
+            return Ws
+
+        def fit_direct(pop_flat):
+            return pop_fitness(decode_direct(pop_flat), X)[:2]
 
         t0 = time.time()
         popd, objd = evolve(gdim_d, fit_direct, key2, mut_sigma=0.25)
         err1d, errCd = np.asarray(objd[:, 0]), np.asarray(objd[:, 1])
-        j_best = int(np.argmin(errCd + 0.5 * err1d))
+        j_best, frontd = pareto_result(objd, r)
+        embeddingd = export_embedding(decode_direct(popd), X, ids, j_best)
         recd = {"world": name, "arch": arch, "mode": "direct-ga",
                 "compression_ratio": r, "err1": float(err1d[j_best]), "errC": float(errCd[j_best]),
-                "pareto": [[float(r), float(a), float(b)] for a, b in zip(err1d, errCd)],
+                "pareto": frontd, "cycles": CYCLES,
                 "secs": round(time.time() - t0, 1), "genome_dim": int(gdim_d)}
         json.dump(recd, open(os.path.join(RESULTS, f"pareto_{name}_{k}_{h}_direct.json"), "w"))
+        json.dump(embeddingd, open(os.path.join(RESULTS, f"embedding_{name}_{k}_{h}_direct.json"), "w"))
+        winner, errC_tie, objective_tie = compare_representatives(rec, recd)
         summary["archs"].append({
             "latent": k, "hidden": h, "ratio": r,
             "cppn": {"err1": rec["err1"], "errC": rec["errC"]},
             "direct": {"err1": recd["err1"], "errC": recd["errC"]},
-            "winner": "cppn" if rec["errC"] <= recd["errC"] else "direct",
+            "winner": winner, "errC_tie": errC_tie, "objective_tie": objective_tie,
         })
         print(f"{name} k={k} h={h}: cppn errC={rec['errC']:.2e} direct errC={recd['errC']:.2e} -> {summary['archs'][-1]['winner']}", flush=True)
     json.dump(summary, open(os.path.join(RESULTS, f"summary_{name}.json"), "w"), indent=1)
@@ -283,10 +339,14 @@ def main():
             continue
         all_sum[w] = run_world(w)
     json.dump(all_sum, open(os.path.join(RESULTS, "summary.json"), "w"), indent=1)
-    # global best per world: highest ratio with errC below threshold
+    # Highest ratio among selected representatives meeting the errC threshold.
     for w, s in all_sum.items():
         ok = [a for a in s["archs"] if a[a["winner"]]["errC"] < 1e-4]
-        best = max(ok or s["archs"], key=lambda a: a["ratio"])
+        if not ok:
+            print(f"NO QUALIFYING {w}: representative errC must be < 1e-4")
+            continue
+        best = max(ok, key=lambda a: (a["ratio"], -a[a["winner"]]["errC"],
+                                      -a[a["winner"]]["err1"]))
         print(f"BEST {w}: latent={best['latent']} hidden={best['hidden']} ratio={best['ratio']:.0f}x "
               f"errC={best[best['winner']]['errC']:.2e} via {best['winner']}")
 
