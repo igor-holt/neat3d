@@ -114,7 +114,7 @@ async function loadEmbedding(){
     drawPareto(p);
     buildScene(document.getElementById('viewSel').value==='recon');
     document.getElementById('stats').textContent =
-      `ratio ${p.compression_ratio.toFixed(0)}x  err1 ${p.err1.toExponential(2)}  errAfter${CYCLES=p.pareto.length?p.pareto.length:5}cyc ${p.errC.toExponential(2)}  mode ${p.mode}`;
+      `ratio ${p.compression_ratio.toFixed(0)}x  err1 ${p.err1.toExponential(2)}  errAfter${p.cycles ?? 5}cyc ${p.errC.toExponential(2)}  mode ${p.mode}`;
   } catch(e) { /* embedding may not exist for this combo */ }
 }
 
